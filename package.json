@@ -2,6 +2,6 @@
   "name": "reys-messenger",
   "version": "1.0.0",
   "private": true,
-  "scripts": { "start": "node server.js" },
+  "scripts": { "start": "node server_new.js" },
   "engines": { "node": ">=18" }
 }
