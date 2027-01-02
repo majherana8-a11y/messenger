@@ -126,6 +126,7 @@ const pubRaw = n => {
 const pub = (n, full) => { // full=true только для своего профиля: себе показываем всё, остальным — с учётом настроек приватности
   const o = pubRaw(n), x = db.users[n] || {}, p = x.priv || {};
   if (x.nyNft) o.nft = { ...x.nyNft, on: !!x.nyNftOn };
+  if (x.premiumUntil > Date.now()) o.premium = true;
   if (full) return { ...o, priv: p };
   if (p.bio) o.bio = ''; if (p.avatar) o.avatar = null; if (p.banner) o.banner = null; if (p.username) o.username = '';
   if (p.extras) { o.channel = null; o.music = null; }
@@ -530,7 +531,7 @@ async function handle(req, res) {
     return send(res, 200, { now, chats: mine.map(view), msgs, reacts, edits, dels, blocked: db.users[me].blocked || [] });
   }
 
-  if (p.startsWith('/api/ny/')) { const r = ny.handle(me, p, m, u.searchParams, m === 'POST' ? await body(req) : {}); return send(res, r[0], r[1]); }
+  if (p.startsWith('/api/ny/') || ['/api/premium', '/api/crystals', '/api/market'].includes(p)) { const r = ny.handle(me, p, m, u.searchParams, m === 'POST' ? await body(req) : {}); return send(res, r[0], r[1]); }
 
   if (p === '/api/me') {
     annaHello(me); ny.hello(me);
@@ -1124,6 +1125,8 @@ const TOYS = ['🔴', '🔵', '🟡', '⭐', '🔔', '🍬', '🦌', '❄️'];
 
 return ({ db, save, push, pub, id, addMsg, getDm, view, ANNA }) => {
   const data = () => { const n = db().ny = db().ny || {}; n.cards = n.cards || []; n.trees = n.trees || {}; return n; };
+  const NFTS = { rose: 1, cat: 1, rocket: 1, dragon: 1, crown: 1, gem: 1, phoenix: 1, wings: 1 };
+  const keep = list => { let plain = 0; return list.filter(x => x.num || ++plain <= 100); }; // NFT не теряются, обычных подарков храним 100
   const blocked = (who, by) => ((db().users[who] || {}).blocked || []).includes(by);
   const send = (from, to, text) => {
     const c = getDm(from, to), u = db().users[to];
@@ -1205,39 +1208,124 @@ return ({ db, save, push, pub, id, addMsg, getDm, view, ANNA }) => {
           cells: s.board.map((v, i) => s.open.includes(i) || (s.boom && v === 2) ? { v, near: near(i) } : null) }];
       }
       if (path === '/api/ny/gifts') { // обычные подарки за кристаллы
-        const PRICE = { heart: 15, box: 25, popper: 50, ring: 100, bird: 200 };
+        const PRICE = { heart: 15, box: 25, popper: 50, cake: 75, ring: 100, bird: 200 };
+        const NFT = { rose: 250, cat: 300, rocket: 350, dragon: 400, crown: 450, gem: 500, phoenix: 600, wings: 550 }; // коллекционные, по 1000 штук
+        n.nftSold = n.nftSold || {};
         u.crystals = u.crystals ?? 500;
         const to = nickOf(method === 'POST' ? B.to : q.get('nick')) || me;
         if (!has(to) || users[to].bot) return E(404, 'Пользователь не найден');
         if (method === 'POST') {
           const g = String(B.gift);
-          if (!Object.prototype.hasOwnProperty.call(PRICE, g)) return E(400, 'Нет такого подарка');
+          if (!Object.prototype.hasOwnProperty.call(PRICE, g) && !Object.prototype.hasOwnProperty.call(NFT, g)) return E(400, 'Нет такого подарка');
           if (to !== me && (blocked(me, to) || blocked(to, me))) return E(403, 'Нельзя отправить подарок');
-          if (u.crystals < PRICE[g]) return E(400, 'Не хватает кристаллов');
-          u.crystals -= PRICE[g];
-          users[to].shopGifts = [{ g, from: me, ts: Date.now() }, ...(users[to].shopGifts || [])].slice(0, 100);
-          if (to !== me) send(me, to, '🎁 Вам подарок! Он ждёт в вашем профиле, во вкладке «Подарки».');
+          const cost = PRICE[g] || NFT[g];
+          if (NFT[g] && (n.nftSold[g] || 0) >= 1000) return E(400, 'Всё распродано');
+          if (u.crystals < cost) return E(400, 'Не хватает кристаллов');
+          u.crystals -= cost;
+          const anon = B.anon === true, text = String(B.text || '').trim().slice(0, 140);
+          const item = { g, from: anon ? 'аноним' : me, ts: Date.now() };
+          if (NFT[g]) { // номер, фон и узор достаются случайно; первые в списке чаще
+            const roll = () => { const r = Math.random() * 100; return r < 35 ? 0 : r < 60 ? 1 : r < 80 ? 2 : r < 92 ? 3 : r < 98 ? 4 : 5; };
+            item.num = n.nftSold[g] = (n.nftSold[g] || 0) + 1; item.bg = roll(); item.sym = roll();
+          }
+          users[to].shopGifts = keep([item, ...(users[to].shopGifts || [])]);
+          if (to !== me) send(anon ? ANNA : me, to, (anon ? '🎁 Вам анонимный подарок!' : '🎁 Вам подарок!') + ' Он ждёт в вашем профиле, во вкладке «Подарки».' + (text ? '\n\n' + text : ''));
           save();
         }
-        return [200, { crystals: u.crystals, gifts: users[to].shopGifts || [] }];
+        return [200, { crystals: u.crystals, gifts: users[to].shopGifts || [], sold: n.nftSold }];
       }
       if (path === '/api/ny/advent') {
         const today = Math.min(8, Math.max(0, Math.floor((Date.now() - ADV) / 864e5) + 1));
+        if (!n.advReset1) { // один раз: у всех снова доступны награды 2 и 3 дня
+          Object.values(users).forEach(x => { if (x.nyGifts) x.nyGifts = x.nyGifts.filter(d => d !== 2 && d !== 3); });
+          n.advReset1 = true; save();
+        }
         u.nyGifts = u.nyGifts || [];
+        let nft;
         if (method === 'POST') {
           const d = +B.day;
           if (!(Number.isInteger(d) && d >= 1 && d <= today)) return E(400, 'Этот подарок ещё закрыт');
-          if (!u.nyGifts.includes(d)) { u.nyGifts.push(d); save(); }
+          if (!u.nyGifts.includes(d)) {
+            u.nyGifts.push(d);
+            u.crystals = (u.crystals ?? 500) + ({ 3: 500, 4: 750, 6: 1000 }[d] || 0);
+            if (d === 2) u.shopGifts = keep([{ g: 'bird', from: 'Адвент', ts: Date.now() }, ...(u.shopGifts || [])]);
+            if (d === 5) {
+              n.nftSold = n.nftSold || {};
+              const free = Object.keys(NFTS).filter(g => (n.nftSold[g] || 0) < 1000);
+              if (!free.length) u.crystals += 500;
+              else {
+                const g = free[crypto.randomInt(free.length)];
+                nft = { g, from: 'Адвент', ts: Date.now(), num: n.nftSold[g] = (n.nftSold[g] || 0) + 1, bg: crypto.randomInt(6), sym: crypto.randomInt(6) };
+                u.shopGifts = keep([nft, ...(u.shopGifts || [])]);
+              }
+            }
+            if (d === 7) u.premiumUntil = Math.max(Date.now(), u.premiumUntil || 0) + 7 * 864e5;
+            save();
+          }
         }
-        return [200, { today, got: u.nyGifts }];
+        return [200, { today, got: u.nyGifts, nft }];
+      }
+      if (path === '/api/premium') return [200, { until: u.premiumUntil || 0 }];
+      if (path === '/api/crystals') {
+        u.crystals = u.crystals ?? 500;
+        const day = new Date(Date.now() + 2 * 36e5).toISOString().slice(0, 10), bonus = u.premiumUntil > Date.now() ? 100 : 50;
+        if (method === 'POST') {
+          if (u.crystalDay === day) return E(400, 'Сегодня бонус уже получен');
+          u.crystalDay = day; u.crystals += bonus; save();
+        }
+        return [200, { crystals: u.crystals, daily: u.crystalDay === day ? 0 : bonus }];
+      }
+      if (path === '/api/market') {
+        n.lots = n.lots || []; u.crystals = u.crystals ?? 500;
+        if (method === 'POST') { // обработчик синхронный: один лот не купят дважды
+          if (B.sell) {
+            const price = Math.floor(+B.sell.price), list = u.shopGifts || [];
+            const i = list.findIndex(x => x.num && x.g === B.sell.g && x.num === +B.sell.num);
+            if (i < 0) return E(400, 'У вас нет этого NFT');
+            if (!(price >= 1 && price <= 1000000)) return E(400, 'Цена от 1 до 1 000 000');
+            const [x] = list.splice(i, 1);
+            n.lots.unshift({ id: n.lotSeq = (n.lotSeq || 0) + 1, g: x.g, num: x.num, bg: x.bg, sym: x.sym, price, seller: me });
+          } else {
+            const id_ = +(B.buy ?? B.cancel), i = n.lots.findIndex(l => l.id === id_), l = n.lots[i];
+            if (!l) return E(404, 'Этот лот уже продан или снят');
+            if (B.buy != null) {
+              if (l.seller === me) return E(400, 'Это ваш лот');
+              if (u.crystals < l.price) return E(400, 'Не хватает кристаллов');
+              u.crystals -= l.price;
+              if (has(l.seller)) users[l.seller].crystals = (users[l.seller].crystals ?? 500) + l.price;
+            } else if (l.seller !== me) return E(403, 'Это чужой лот');
+            n.lots.splice(i, 1);
+            u.shopGifts = keep([{ g: l.g, num: l.num, bg: l.bg, sym: l.sym, from: l.seller, ts: Date.now() }, ...(u.shopGifts || [])]);
+          }
+          save();
+        }
+        return [200, { crystals: u.crystals, lots: n.lots.slice(0, 100).concat(n.lots.slice(100).filter(l => l.seller === me)).map(l => ({ ...l, own: l.seller === me })), mine: (u.shopGifts || []).filter(x => x.num) }];
       }
       return E(404, 'Не найдено');
     },
   };
 };
 })()({ db: () => db, save, push, pub, id, addMsg, getDm, view, ANNA });
+// Выдача покупок: допишите строку и перезапустите сервер. Каждая строка срабатывает один раз по своему номеру.
+// [номер, логин, кристаллы, дней Premium]
+const GRANTS = [
+  // [1, 'ivan', 500, 0],
+  // [2, 'masha', 0, 30],
+];
+const giveGrants = () => {
+  db.grantsDone = db.grantsDone || [];
+  for (const [num, login, crystals, days] of GRANTS) {
+    if (db.grantsDone.includes(num)) continue;
+    const nick = String(login).trim().replace(/^@/, '').toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(db.users, nick)) { console.log('Выдача №' + num + ': нет пользователя ' + nick); continue; }
+    const x = db.users[nick];
+    x.crystals = (x.crystals ?? 500) + crystals;
+    if (days) x.premiumUntil = Math.max(Date.now(), x.premiumUntil || 0) + days * 864e5;
+    db.grantsDone.push(num); console.log('Выдача №' + num + ': ' + nick + ' — выполнено'); save();
+  }
+};
 loadRemote().then(() => {
-  seedGifs(); ensureAnna();
+  seedGifs(); ensureAnna(); giveGrants();
   server.listen(PORT, () => {
     console.log('Мессенджер запущен: http://localhost:' + PORT);
     lan().forEach(ip => console.log('Из локальной сети (телефон, другой ПК): http://' + ip + ':' + PORT));
